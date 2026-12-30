@@ -4,7 +4,12 @@ import { decodedPath, requestSpelling } from '../manifest/pages-data-prefix.ts';
 import { compiledRules, type CompiledRule, patternOf } from '../request/compiled-patterns.ts';
 import { pageOfDataPathname, pagesDataPathnameUnder } from './pages-data.ts';
 import { type CaptureKind, referencesOf } from './rewrite-captures.ts';
-import { namesSpelledBy, type RouterNamed, routerPathnames } from './router-names.ts';
+import {
+  namesSpelledBy,
+  publicFileAliases,
+  type RouterNamed,
+  routerPathnames,
+} from './router-names.ts';
 
 /**
  * Which route of a build a pathname is of, and where a rule of `next.config` may send a request:
@@ -126,6 +131,8 @@ export function routeOfPathname(build: BuildNames): (pathname: string) => string
 interface RouterReading {
   /** The names it is handed as they are (`routerPathnames`), as the runtime hands them. */
   readonly names: ReadonlySet<string>;
+  /** The raw spellings of public files a browser uses, each to the encoded name it files under. */
+  readonly aliases: ReadonlyMap<string, string>;
   /** The route a name is of, a spelling behind a trailing slash read as the page without it. */
   readonly routeOfName: (name: string) => string;
 }
@@ -133,8 +140,10 @@ interface RouterReading {
 function routerReadingOf(build: BuildNames): RouterReading {
   const routeOf = routeOfPathname(build);
   const { pathnames, slashSpellings } = routerPathnames(build);
+  const aliases = publicFileAliases(build);
   return {
-    names: new Set(pathnames),
+    names: new Set([...pathnames, ...aliases.keys()]),
+    aliases,
     routeOfName: (name) => {
       const page = slashSpellings.get(name) ?? name;
       return routeOf(page) ?? page;
@@ -587,6 +596,11 @@ function readerOf(build: BuildLandings): Reader {
     if (!pathname.includes('[')) {
       own.add(pathname);
     }
+  }
+  // A raw spelling of a public file (`/icon@2x.png` for `/icon%402x.png`) serves itself as the
+  // encoded file, ahead of any dynamic route whose pattern also matches it.
+  for (const alias of publicFileAliases(build).keys()) {
+    own.add(alias);
   }
   return {
     routeOf: routeOfPathname(build),

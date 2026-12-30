@@ -1,8 +1,11 @@
 import { imageOptimizerNames } from '../images/optimizer-path.ts';
-import { builtNameOf } from '../manifest/built-names.ts';
+import { builtNameOf, encodedNameOf, isPageFile } from '../manifest/built-names.ts';
 import { decodedPath } from '../manifest/pages-data-prefix.ts';
 import { type DocumentCandidate, documentPrerenders } from './documents.ts';
 import { resolvedByName } from './spelling.ts';
+
+/** Any origin: a name is read as a URL's path, which is all a spelling is taken from. */
+const SPELLING_BASE = 'https://names.invalid';
 
 /**
  * The names the deployment's router is handed to resolve exactly, read once for the runtime, which
@@ -27,7 +30,10 @@ export interface RouterNamed<P extends NamedPrerender = NamedPrerender> {
   };
   readonly entrypoints: readonly { readonly pathname: string; readonly kind: string }[];
   readonly prerenders: readonly P[];
-  readonly staticFiles: readonly { readonly pathname: string }[];
+  readonly staticFiles: readonly {
+    readonly pathname: string;
+    readonly blob: { readonly contentType: string };
+  }[];
 }
 
 /** What the router is handed to resolve exactly, and which of it is a name spelled with a slash. */
@@ -138,4 +144,58 @@ export function namesSpelledBy(path: string, names: ReadonlySet<string>): string
     reading === undefined ? [] : [reading, withoutTrailingSlash(reading)],
   );
   return [...new Set(readings)].filter((reading) => reading !== path && names.has(reading));
+}
+
+/**
+ * The raw spellings a browser uses for files of `public/`, mapped to the encoded name the build
+ * filed each under: `/icon@2x.png` → `/icon%402x.png`. Mirrors the runtime's `unescapedFileNames`
+ * and `unescapedFileOf`, without changing `routerPathnames(...).pathnames`; raw aliases are not
+ * names the router is handed to resolve, only names it serves as a file.
+ *
+ * A name qualifies where it holds a `%`, decodes whole behind the base path, re-encodes exactly to
+ * a pathname the router is handed, that pathname is a shipped file (not a prerender or a page the
+ * build wrote as one), and the unescaped spelling writes the base path as the router reads it.
+ */
+export function publicFileAliases(build: RouterNamed): ReadonlyMap<string, string> {
+  const { pathnames, slashSpellings } = routerPathnames(build);
+  const { basePath } = build.config;
+  const entrypoints = new Set(build.entrypoints.map((entry) => entry.pathname));
+  const prerenderPathnames = new Set(build.prerenders.map((prerender) => prerender.pathname));
+  const files = new Map(build.staticFiles.map((file) => [file.pathname, file]));
+  const aliases = new Map<string, string>();
+
+  for (const name of pathnames) {
+    const base = name.startsWith(`${basePath}/`) ? basePath : '';
+    if (!name.includes('%')) {
+      continue;
+    }
+    const decoded = decodedPath(name.slice(base.length));
+    if (decoded === undefined) {
+      continue;
+    }
+    const unescaped = `${base}${decoded}`;
+    // Set as a path and not parsed as an address, which may name a host (`/\[1].png`).
+    const url = new URL(SPELLING_BASE);
+    url.pathname = unescaped;
+    if (url.pathname !== unescaped) {
+      continue;
+    }
+    if (encodedNameOf(unescaped, basePath) !== name) {
+      continue;
+    }
+    if (entrypoints.has(withoutTrailingSlash(name))) {
+      continue;
+    }
+    const unslashed = slashSpellings.get(name) ?? name;
+    const file = files.get(unslashed);
+    if (file === undefined || prerenderPathnames.has(unslashed)) {
+      continue;
+    }
+    if (isPageFile(file.pathname, file.blob.contentType)) {
+      continue;
+    }
+    aliases.set(unescaped, name);
+  }
+
+  return aliases;
 }

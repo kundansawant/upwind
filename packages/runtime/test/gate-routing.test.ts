@@ -33,13 +33,18 @@ interface Prerendered {
   readonly parentFallbackMode?: false;
 }
 
+/** A static file the build ships: either a bare pathname, or one with a blob content type. */
+type DeployedFile =
+  | string
+  | { readonly pathname: string; readonly blob?: { readonly contentType: string } };
+
 interface Deployment {
   readonly basePath?: string;
   readonly trailingSlash?: boolean;
   /** Pages of their own beside the deployment's. */
   readonly pages?: readonly string[];
-  /** The files the build ships, by their names. */
-  readonly files?: readonly string[];
+  /** The files the build ships, by their names. A string is a bare name; an object may name a blob content type. */
+  readonly files?: readonly DeployedFile[];
   /** Dynamic routes ahead of the deployment's own. */
   readonly leading?: readonly Rewrite[];
   readonly afterFiles?: readonly Rewrite[];
@@ -86,7 +91,16 @@ function deployment(options: Deployment = {}): Store {
         groupId: 1,
       };
     }),
-    staticFiles: (options.files ?? []).map((pathname) => ({ pathname })),
+    staticFiles: (options.files ?? []).map((file) => {
+      if (typeof file === 'string') {
+        return { pathname: file, blob: { contentType: 'application/octet-stream' } };
+      }
+      return {
+        pathname: file.pathname,
+        blob: file.blob ?? { contentType: 'application/octet-stream' },
+        immutable: false,
+      };
+    }),
   };
   return {
     manifest,
@@ -297,5 +311,66 @@ describe('where the router lands a request a gate is asked of', () => {
     const store = deployment({ basePath: '/docs' });
 
     await expect(landing(store, '/docs/_next/missing.js')).resolves.toBe(`/docs${ALL}`);
+  });
+
+  /**
+   * A file of `public/` is named as a URL spells it already (`/icon@2x.png` for
+   * `/icon%402x.png`), and the router resolves a request for the raw name to the file itself,
+   * ahead of any class whose pattern also matches it.
+   */
+  it('serves a public file by its raw name unescaped, ahead of a class that matches it', () => {
+    const store = deployment({
+      files: ['/icon%402x.png'],
+    });
+    const names = pathnamesFor(store, new URL('https://app.test/icon@2x.png'));
+    expect(names).toContain('/icon@2x.png');
+  });
+
+  it('takes back the encoded name a raw name spells', () => {
+    const store = deployment({
+      files: ['/icon%402x.png'],
+    });
+    expect(escapedNameOf(store, '/icon@2x.png')).toBe('/icon%402x.png');
+  });
+
+  it('resolves a raw alias under a literal base path to the encoded file', () => {
+    const store = deployment({
+      basePath: '/docs',
+      files: ['/docs/icon%402x.png'],
+    });
+    expect(escapedNameOf(store, '/docs/icon@2x.png')).toBe('/docs/icon%402x.png');
+  });
+
+  it('rejects a decoded alias that still holds a percent', () => {
+    const store = deployment({
+      files: ['/a%25b.txt'],
+    });
+    expect(pathnamesFor(store, new URL('https://app.test/a%b.txt'))).not.toContain('/a%b.txt');
+  });
+
+  it.each([
+    ['plus', '/a%2Bb.txt', '/a+b.txt'],
+    ['comma', '/a%2Cb.txt', '/a,b.txt'],
+    ['brackets', '/a%5Bb%5D.txt', '/a[b].txt'],
+  ])('keeps raw aliases for kept characters: %s', (_, encoded, raw) => {
+    const store = deployment({
+      files: [encoded],
+    });
+    expect(pathnamesFor(store, new URL(`https://app.test${raw}`))).toContain(raw);
+  });
+
+  it('excludes a prerendered pathname from raw aliases', () => {
+    const store = deployment({
+      files: ['/about%402x'],
+      prerenders: [{ pathname: '/about%402x', route: '/about', parentFallbackMode: false }],
+    });
+    expect(pathnamesFor(store, new URL('https://app.test/about@2x'))).not.toContain('/about@2x');
+  });
+
+  it('excludes a page the build wrote as a file from raw aliases', () => {
+    const store = deployment({
+      files: [{ pathname: '/about%402x', blob: { contentType: 'text/html' } }],
+    });
+    expect(pathnamesFor(store, new URL('https://app.test/about@2x'))).not.toContain('/about@2x');
   });
 });

@@ -1525,3 +1525,117 @@ describe('the gate a request for a page’s props is asked of', () => {
     expect(gateOf(withProps(), `/_next/data/${BUILD}/private.json`)).toBeUndefined();
   });
 });
+
+/**
+ * A file of `public/` is named as a URL spells it already (`/icon@2x.png` for `/icon%402x.png`),
+ * and the gate checks recognize the raw spelling as serving the encoded file itself ahead of any
+ * dynamic route whose pattern also matches it, so no gate is asked of it.
+ */
+describe('raw spellings of public files a browser uses', () => {
+  /** A catch-all build whose only static file is an image named with an escape. */
+  function gatedCatchAll(extra: Partial<DeploymentBundle> = {}): DeploymentBundle {
+    return {
+      ...classesOf({ [ALL]: 'checker' }, []),
+      ...extra,
+    };
+  }
+
+  it('takes a gate where a rewrite to a raw public file name serves the file itself', () => {
+    const bundle = gatedCatchAll({
+      staticFiles: [
+        {
+          pathname: '/icon%402x.png',
+          blob: { ...FILE, contentType: 'image/png' },
+          immutable: false,
+        },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'afterFiles', [
+      { source: '/icon', sourceRegex: '^/icon(?:/)?$', destination: '/icon@2x.png' },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([]);
+  });
+
+  it('keeps a raw alias under a punctuated literal base path', () => {
+    const bundle = gatedCatchAll({
+      config: { ...bundleOf().config, basePath: '/docs@v2' },
+      staticFiles: [
+        {
+          pathname: '/docs@v2/icon%402x.png',
+          blob: { ...FILE, contentType: 'image/png' },
+          immutable: false,
+        },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'afterFiles', [
+      { source: '/icon', sourceRegex: '^/icon(?:/)?$', destination: '/docs@v2/icon@2x.png' },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([]);
+  });
+
+  it('rejects a raw alias under an escaped base path', () => {
+    const bundle = gatedCatchAll({
+      config: { ...bundleOf().config, basePath: '/d%61ocs' },
+      staticFiles: [
+        {
+          pathname: '/d%61ocs/icon%402x.png',
+          blob: { ...FILE, contentType: 'image/png' },
+          immutable: false,
+        },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'afterFiles', [
+      { source: '/icon', sourceRegex: '^/icon(?:/)?$', destination: '/docs/icon@2x.png' },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([
+      expect.stringMatching(/^gates names \/\[\.\.\.all\], which the rewrite of /u),
+    ]);
+  });
+
+  it('rejects a raw alias for an HTML page the build wrote as a file', () => {
+    const bundle = gatedCatchAll({
+      staticFiles: [
+        { pathname: '/about%402x', blob: { ...FILE, contentType: 'text/html' }, immutable: false },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'afterFiles', [
+      { source: '/a', sourceRegex: '^/a(?:/)?$', destination: '/about@2x' },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([
+      expect.stringMatching(/^gates names \/\[\.\.\.all\], which the rewrite of /u),
+    ]);
+  });
+
+  it('serves a non-HTML file by its raw name without extension', () => {
+    const bundle = gatedCatchAll({
+      staticFiles: [
+        { pathname: '/about%402x', blob: { ...FILE, contentType: 'text/plain' }, immutable: false },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'afterFiles', [
+      { source: '/a', sourceRegex: '^/a(?:/)?$', destination: '/about@2x' },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([]);
+  });
+
+  it('takes a gate where the optimizer fetches a raw public file name as its source', () => {
+    const bundle = gatedCatchAll({
+      config: { ...bundleOf().config, images: IMAGES },
+      staticFiles: [
+        {
+          pathname: '/icon%402x.png',
+          blob: { ...FILE, contentType: 'image/png' },
+          immutable: false,
+        },
+      ],
+    });
+    const rewritten = rerouted(bundle, 'beforeFiles', [
+      {
+        source: '/thumb',
+        sourceRegex: '^/thumb(?:/)?$',
+        destination: '/_next/image?url=/icon@2x.png&w=64&q=75',
+      },
+    ]);
+    expect(rewriteRefusals(rewritten)).toStrictEqual([]);
+  });
+});
